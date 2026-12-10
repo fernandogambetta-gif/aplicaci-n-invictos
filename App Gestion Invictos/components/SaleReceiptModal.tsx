@@ -1,3 +1,4 @@
+import { saleVouchers, voucherLabel, voucherCheckoutTotal } from '../services/saleVouchers';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   X,
@@ -324,7 +325,7 @@ const SaleReceiptModal: React.FC<SaleReceiptModalProps> = ({
         y += 6;
       }
 
-      const settlementTotal = Number.isFinite(Number(sale.settlementTotal))
+      const settlementTotal = saleVouchers(sale).length ? voucherCheckoutTotal(sale) : Number.isFinite(Number(sale.settlementTotal))
         ? Number(sale.settlementTotal)
         : Number(sale.total || 0);
 
@@ -347,6 +348,11 @@ const SaleReceiptModal: React.FC<SaleReceiptModalProps> = ({
         y += 5;
       }
 
+      for (const v of saleVouchers(sale)) {
+        ensureSpace(10);
+        doc.text(`${voucherLabel(v)} ${v.code}: $${money(v.amount)}`, left + 4, y);
+        y += 5;
+      }
       if (sale.payments?.length) {
         sale.payments.forEach((payment) => {
           const receiptText = payment.receiptNumber
@@ -439,7 +445,7 @@ const SaleReceiptModal: React.FC<SaleReceiptModalProps> = ({
       ) {
         await navigator.share({
           title: `Ticket INVICTOS ${receiptNumber}`,
-          text: `Comprobante INVICTOS por $${money(Math.abs(Number(sale.settlementTotal ?? sale.total)))}.`,
+          text: `Comprobante INVICTOS por $${money(Math.abs((saleVouchers(sale).length ? voucherCheckoutTotal(sale) : Number(sale.settlementTotal ?? sale.total))))}.`,
           files: [file],
         });
         return;
@@ -600,7 +606,7 @@ const SaleReceiptModal: React.FC<SaleReceiptModalProps> = ({
                 )}
 
                 {(() => {
-                  const settlementTotal = Number.isFinite(Number(sale.settlementTotal))
+                  const settlementTotal = saleVouchers(sale).length ? voucherCheckoutTotal(sale) : Number.isFinite(Number(sale.settlementTotal))
                     ? Number(sale.settlementTotal)
                     : Number(sale.total || 0);
 
@@ -626,6 +632,7 @@ const SaleReceiptModal: React.FC<SaleReceiptModalProps> = ({
                   );
                 })()}
 
+                {saleVouchers(sale).map(v => <div key={v.code} className="flex justify-between gap-3 text-xs text-indigo-800"><span>{voucherLabel(v)} · {v.code}</span><strong>${money(v.amount)}</strong></div>)}
                 {sale.payments?.length > 0 && (
                   <div className="mt-2 space-y-1">
                     {sale.payments.map((payment, index) => (
