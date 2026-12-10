@@ -1,3 +1,4 @@
+import { voucherTotal } from '../services/saleVouchers';
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { StorageService } from '../services/storageService';
@@ -81,8 +82,8 @@ const Dashboard: React.FC<DashboardProps> = ({ products, sales, onNavigate, curr
           } else {
             // Compatibilidad con ventas antiguas sin detalle de medios de pago.
             if (sale.paymentMethod !== 'account') {
-              const due = typeof settlement === 'number' ? settlement : valid(sale.total);
-              salesCollected += Math.max(0, due - Math.max(0, valid(sale.voucherRedemption?.amount)));
+              const due = typeof settlement === 'number' ? settlement : valid(sale.total) - voucherTotal(sale);
+              salesCollected += Math.max(0, due);
             }
           }
         }
