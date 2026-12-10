@@ -384,7 +384,10 @@ export interface Sale {
   refundReceiptNumber?: string;
 
   operationType?: 'sale' | 'sale_with_return' | 'return_only';
+  /** Legacy: one voucher; new sales use voucherRedemptions. */
   voucherRedemption?: { code: string; amount: number };
+  voucherRedemptions?: { code: string; amount: number; kind?: VoucherKind }[];
+  paymentCorrections?: { timestamp: number; userId: string; userName: string; reason: string; before: PaymentAllocation[]; after: PaymentAllocation[] }[];
   issuedCreditVoucherCode?: string;
   issuedCreditVoucherAmount?: number;
 
