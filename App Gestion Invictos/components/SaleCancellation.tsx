@@ -1,3 +1,4 @@
+import { saleVouchers, voucherLabel } from '../services/saleVouchers';
 import { cancellationStockPlan, cancellationSignature, CancellationStockMode } from '../services/saleCancellationPlan';
 import React, { useState } from 'react';
 import { Sale, User } from '../types';
@@ -64,9 +65,9 @@ export const CancelSaleButton: React.FC<{ sale: Sale; user: User; onUpdate?: () 
           <div>Total: <strong>{money(sale.total)}</strong> · Cobros posteriores de cuotas: <strong>{money(collected(sale))}</strong></div>
           <ul className="mt-2 list-disc pl-5">{sale.items.map((item, i) => <li key={i}>{item.quantity} × {item.productName} {item.size || ''} {item.color || ''}</li>)}</ul>
         </div>
-        {done ? <p className="text-green-800">La operación quedó anulada y fuera de ventas y cuentas corrientes. Se aplicó la opción de stock seleccionada. {sale.voucherRedemption ? 'El importe abonado con vale fue restituido a su saldo.' : 'No hace falta cargar otra venta si solo fue un préstamo.'}</p> : <>
+        {done ? <p className="text-green-800">La operación quedó anulada y fuera de ventas y cuentas corrientes. Se aplicó la opción de stock seleccionada. {saleVouchers(sale).length ? 'Se restituyeron los importes a los saldos de cada vale.' : 'No hace falta cargar otra venta si solo fue un préstamo.'}</p> : <>
           <p className="text-sm bg-amber-50 text-amber-900 rounded-lg p-3">La operación completa dejará de contar como venta y deuda. El ajuste de stock descontará las unidades que ya reingresaron mediante devoluciones registradas. El registro original y sus cobros quedarán conservados en la auditoría. Esta acción no devuelve dinero por banco ni tarjeta.</p>
-          {sale.voucherRedemption && <p className="text-sm bg-emerald-50 text-emerald-900 border border-emerald-200 rounded-lg p-3"><strong>Restitución automática al vale:</strong> {money(Number(sale.voucherRedemption.amount || 0))} al código {sale.voucherRedemption.code}. El saldo se repondrá en Firestore al confirmar la anulación, sin entregar efectivo.</p>}
+          {saleVouchers(sale).length > 0 && <div className="text-sm bg-emerald-50 text-emerald-900 border border-emerald-200 rounded-lg p-3"><strong>Restitución automática de vales:</strong>{saleVouchers(sale).map(v => <div key={v.code}>{voucherLabel(v)} · {v.code}: {money(v.amount)}</div>)} Se repondrán los saldos al confirmar, sin entregar efectivo.</div>}
           {sale.issuedCreditVoucherCode && <p className="text-sm bg-red-50 text-red-800 rounded-lg p-3">Esta venta emitió una Nota de Crédito. Por seguridad, la anulación está bloqueada hasta revisar el crédito emitido.</p>}
           {loading ? <p className="text-sm text-indigo-700">Consultando la venta y sus devoluciones…</p> : !previewReady ? null : blocked ? <p className="text-sm text-red-700">{blocked}</p> : <>
             {!!linkedSales.length && <div className="border border-indigo-200 rounded-lg p-3 bg-indigo-50 text-sm space-y-2">
