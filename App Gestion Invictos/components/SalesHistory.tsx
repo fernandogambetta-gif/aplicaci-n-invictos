@@ -1,3 +1,4 @@
+import { saleVouchers, voucherLabel, voucherKind } from '../services/saleVouchers';
 import { CancelSaleButton, CancelledSalesAudit } from './SaleCancellation';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
@@ -149,6 +150,13 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
   onUpdate,
 }) => {
   const isAdmin = currentUser.role === 'admin';
+  const [correctingSale, setCorrectingSale] = useState<Sale | null>(null);
+  const [correctionAmount, setCorrectionAmount] = useState('');
+  const [correctionReason, setCorrectionReason] = useState('');
+  const [correctionPin, setCorrectionPin] = useState('');
+  const [correctionBusy, setCorrectionBusy] = useState(false);
+  const [correctionError, setCorrectionError] = useState('');
+  const [correctionDone, setCorrectionDone] = useState(false);
   // Historial informativo: los canjes no generan un segundo ingreso.
   const [voucherRecords, setVoucherRecords] = useState<StoreVoucher[]>([]);
   const [voucherLoadError, setVoucherLoadError] = useState('');
@@ -169,15 +177,15 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
         amount: Number(v.initialAmount || 0), income: v.kind === 'gift_card' ? Number(v.initialAmount || 0) : 0 });
     });
     (Array.isArray(sales) ? sales : []).filter(s => s && allowed(s.userId)).forEach(s => {
-      const v = s.voucherRedemption;
-      if (!v) return;
+      saleVouchers(s).forEach(v => {
       const code = String(v.code || '');
-      const credit = /^(INV-)?NC-/i.test(code);
+      const credit = voucherKind(v) === 'credit_note';
       const goods = (Array.isArray(s.items) ? s.items : []).map(i => `${i.quantity} × ${i.productName}`).join(', ');
-      rows.push({ key: `redeem-${s.id}`, timestamp: Number(s.timestamp || 0),
-        operation: credit ? 'Compra con Nota de Crédito' : 'Compra con Gift Card',
+      rows.push({ key: `redeem-${s.id}-${code}`, timestamp: Number(s.timestamp || 0),
+        operation: s.cancellation ? 'Canje anulado (saldo restituido)' : credit ? 'Compra con Nota de Crédito' : 'Compra con Gift Card',
         code, detail: goods || 'Sin mercadería nueva',
         amount: Number(v.amount || 0), income: 0 });
+      });
     });
     return rows.sort((a,b) => b.timestamp - a.timestamp);
   }, [voucherRecords, sales, currentUser.id, currentUser.role]);
@@ -425,6 +433,7 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
 
   const saleMatchesPayment = (sale: Sale): boolean => {
     if (paymentFilter === 'ALL') return true;
+    if (paymentFilter === 'gift_card' || paymentFilter === 'credit_note') return saleVouchers(sale).some(v => voucherKind(v) === paymentFilter);
 
     if (sale.paymentMethod === paymentFilter) {
       return true;
@@ -1217,9 +1226,7 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
               item.commissionAmount || 0,
             ),
             csvEscape(
-              paymentLabel(
-                sale.paymentMethod,
-              ),
+              [...saleVouchers(sale).map(v => `${voucherLabel(v)} ${v.code}: $${money(v.amount)}`), ...(sale.payments || []).map(p => `${paymentLabel(p.method)}: $${money(p.amount)}`)].join(' / ') || paymentLabel(sale.paymentMethod),
             ),
             saleNetTotal(sale),
           ].join(','),
@@ -1543,6 +1550,8 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
               <option value="mixed">
                 Mixto
               </option>
+              <option value="gift_card">Gift Card</option>
+              <option value="credit_note">Nota de Crédito</option>
             </select>
           </div>
         </div>
@@ -2075,14 +2084,11 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
                         </Td>
 
                         <Td>
-                          {sale.voucherRedemption && <div className="mb-1 text-xs font-semibold text-indigo-700">
-                            { /^(INV-)?NC-/i.test(sale.voucherRedemption.code || '') ? 'Nota de Crédito' : 'Gift Card' }
-                            {' · '}{sale.voucherRedemption.code} · ${money(sale.voucherRedemption.amount)}
-                          </div>}
+                          {saleVouchers(sale).map(v => <div key={v.code} className="mb-1 text-xs font-semibold text-indigo-700">{voucherLabel(v)} · {v.code} · ${money(v.amount)}</div>)}
                           {sale.issuedCreditVoucherCode && <div className="mb-1 text-xs font-semibold text-amber-700">
                             Nota de Crédito emitida · {sale.issuedCreditVoucherCode} · ${money(sale.issuedCreditVoucherAmount || 0)}
                           </div>}
-                          {Number(sale.settlementTotal) < -0.009
+                          {sale.payments?.length ? sale.payments.map((p, i) => <div key={i} className="text-xs font-semibold text-slate-700">{paymentLabel(p.method)} · ${money(p.amount)}{p.receiptNumber ? ` · Comp. ${p.receiptNumber}` : ''}</div>) : saleVouchers(sale).length ? <div className="text-xs text-slate-500">Sin ingreso adicional</div> : Number(sale.settlementTotal) < -0.009
                             ? `Devolución · ${paymentLabel(sale.refundMethod || 'cash')}`
                             : Math.abs(Number(sale.settlementTotal || 0)) < 0.01 && sale.checkoutReturns?.length
                               ? 'Sin diferencia'
@@ -2162,6 +2168,8 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
                             Cambio / Devolución
                           </button>
                           <CancelSaleButton sale={sale} user={currentUser} onUpdate={onUpdate} />
+                          {isAdmin && sale.voucherRedemption && !sale.voucherRedemptions?.length && sale.payments?.some(p => p.method === 'cash' && p.amount > 0) && <button type="button" className="mt-1 text-xs text-indigo-700 underline" onClick={() => {setCorrectingSale(sale); setCorrectionAmount(String(sale.payments!.filter(p => p.method === 'cash').reduce((sum,p) => sum+p.amount,0))); setCorrectionReason('');setCorrectionPin('');setCorrectionError('');setCorrectionDone(false);}}>Rectificar efectivo a transferencia</button>}
+                          {!!sale.paymentCorrections?.length && <details className="text-left text-xs mt-1"><summary className="cursor-pointer text-indigo-700">Auditoría de pagos</summary>{sale.paymentCorrections.map((c,i) => <div key={i} className="border-t py-1"><div>{formatDateTime(c.timestamp)} · {c.userName}</div><div>{c.reason}</div><div>Antes: {c.before.map(p => `${paymentLabel(p.method)} $${money(p.amount)}`).join(' / ')}</div><div>Después: {c.after.map(p => `${paymentLabel(p.method)} $${money(p.amount)}`).join(' / ')}</div></div>)}</details>}
                         </Td>
                       </tr>
                     );
@@ -2727,6 +2735,18 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
         />
       )}
 
+      {correctingSale && <div className="fixed inset-0 z-[10000] bg-black/50 flex items-center justify-center p-4"><div className="bg-white rounded-xl p-5 w-full max-w-md space-y-3" role="dialog" aria-modal="true">
+        <h2 className="font-bold text-lg">Rectificar medio de pago histórico</h2>
+        <p className="text-sm">Venta {correctingSale.id}. Solo si verificaste la transferencia real. No se modifican vales, mercadería ni total.</p>
+        {correctionDone ? <p className="text-emerald-800">Rectificación registrada en auditoría.</p> : <>
+          <label className="block text-sm">Importe de efectivo que fue transferencia<input type="number" min="0.01" step="0.01" className="border rounded w-full p-2" value={correctionAmount} onChange={e=>setCorrectionAmount(e.target.value)}/></label>
+          <label className="block text-sm">Motivo / comprobante<textarea className="border rounded w-full p-2" maxLength={1000} value={correctionReason} onChange={e=>setCorrectionReason(e.target.value)}/></label>
+          <label className="block text-sm">PIN de administrador<input type="password" className="border rounded w-full p-2" value={correctionPin} onChange={e=>setCorrectionPin(e.target.value)}/></label>
+          <button type="button" disabled={correctionBusy || !correctionReason.trim() || !correctionPin.trim() || !(Number(correctionAmount)>0)} className="bg-indigo-700 text-white rounded px-3 py-2 disabled:opacity-50" onClick={async()=>{setCorrectionBusy(true);setCorrectionError('');try {await StorageService.correctLegacyVoucherTransfer(correctingSale.id,currentUser.id,correctionPin,Number(correctionAmount),correctionReason,JSON.stringify(correctingSale.payments));setCorrectionDone(true);setCorrectionPin('');try {await onUpdate?.();} catch {setCorrectionError('Se guardó la corrección. Actualizá el historial manualmente.');}} catch(e:any){setCorrectionError(e?.message || 'No se pudo rectificar.');} finally{setCorrectionBusy(false);}}}>Confirmar rectificación</button>
+        </>}
+        {correctionError && <p className="text-red-700 text-sm">{correctionError}</p>}
+        <button type="button" disabled={correctionBusy} className="border rounded px-3 py-2" onClick={()=>{setCorrectingSale(null);setCorrectionPin('');}}>Cerrar</button>
+      </div></div>}
       {adjustmentSale && (
         <SaleAdjustmentModal
           sale={adjustmentSale}
