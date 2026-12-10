@@ -43,6 +43,8 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { StorageService } from '../services/storageService';
+import { allocateVouchers } from '../services/saleVouchers';
+import { normalizeVoucherCode } from '../services/voucherCodes';
 import { newVoucherCode } from '../services/voucherCodes';
 import BarcodeScannerModal from './BarcodeScannerModal';
 import VariantLookupModal from './VariantLookupModal';
@@ -74,7 +76,8 @@ const POS: React.FC<POSProps> = ({ products, onSaleComplete, currentUser }) => {
   const [refundReceiptNumber, setRefundReceiptNumber] = useState('');
   const [creditAsVoucher, setCreditAsVoucher] = useState(false);
   const [voucherCode, setVoucherCode] = useState('');
-  const [voucherLookup, setVoucherLookup] = useState<StoreVoucher | null>(null);
+  const [vouchers, setVouchers] = useState<StoreVoucher[]>([]);
+  const [voucherLimits, setVoucherLimits] = useState<Record<string, string>>({});
   const [voucherError, setVoucherError] = useState('');
   const [voucherBusy, setVoucherBusy] = useState(false);
   const [voucherPanelOpen, setVoucherPanelOpen] = useState(false);
@@ -85,10 +88,11 @@ const POS: React.FC<POSProps> = ({ products, onSaleComplete, currentUser }) => {
   const [giftMethod, setGiftMethod] = useState<'cash'|'debit'|'card'|'transfer'>('cash');
   const [receiptVoucher, setReceiptVoucher] = useState<StoreVoucher | null>(null);
   // Aviso del último canje confirmado, conservado si Caja vuelve a montarse al actualizar datos.
-  const [lastVoucherPayment, setLastVoucherPayment] = useState<{amount: number; balance: number; code: string; kind: 'gift_card' | 'credit_note'} | null>(() => {
+  const [lastVoucherPayment, setLastVoucherPayment] = useState<{amount: number; balance: number; code: string; kind: 'gift_card' | 'credit_note'}[] | null>(() => {
     try {
       const stored = sessionStorage.getItem('invictos_last_voucher_payment');
-      return stored ? JSON.parse(stored) : null;
+      const parsed = stored ? JSON.parse(stored) : null;
+      return parsed ? (Array.isArray(parsed) ? parsed : [parsed]) : null;
     } catch { return null; }
   });
   const [categories, setCategories] = useState<CategoryItem[]>([]);
@@ -570,6 +574,9 @@ const POS: React.FC<POSProps> = ({ products, onSaleComplete, currentUser }) => {
 
     setCart([]);
     setCheckoutReturns([]);
+    setVouchers([]);
+    setVoucherLimits({});
+    setVoucherCode('');
     setMixedPayments({
       cash: '',
       debit: '',
@@ -682,10 +689,14 @@ const POS: React.FC<POSProps> = ({ products, onSaleComplete, currentUser }) => {
   );
 
   const checkoutTotal = finalTotal - returnCreditTotal;
-  const voucherApplied = checkoutTotal > 0 && voucherLookup
-    ? Math.min(checkoutTotal, Math.max(0, Number(voucherLookup.balance || 0))) : 0;
-  const cashAfterVoucher = Math.max(0, checkoutTotal - voucherApplied);
-  const voucherMode = voucherLookup !== null && checkoutTotal > 0;
+  const redemptions = allocateVouchers(checkoutTotal, vouchers, voucherLimits);
+  const voucherApplied = redemptions.reduce((sum, v) => sum + v.amount, 0);
+  const remainingAfterVouchers = Math.max(0, Math.round((checkoutTotal - voucherApplied) * 100) / 100);
+  const voucherMode = redemptions.length > 0;
+  const invalidVoucherAmount = vouchers.some(v => {
+    const raw = voucherLimits[v.code];
+    return raw !== undefined && raw !== '' && (!Number.isFinite(Number(raw)) || Number(raw) < 0 || Number(raw) > Number(v.balance));
+  });
 
   const totalUnits = cart.reduce(
     (acc, item) =>
@@ -743,14 +754,14 @@ const POS: React.FC<POSProps> = ({ products, onSaleComplete, currentUser }) => {
   );
 
   const paymentDifference =
-    checkoutTotal - mixedAssigned;
+    remainingAfterVouchers - mixedAssigned;
 
   const mixedPaymentValid =
     Math.abs(paymentDifference) < 0.01;
 
   const accountAmount =
-    voucherMode ? 0 : paymentMethod === 'account'
-      ? Math.max(0, checkoutTotal)
+    remainingAfterVouchers <= 0 ? 0 : paymentMethod === 'account'
+      ? remainingAfterVouchers
       : paymentMethod === 'mixed'
         ? Math.max(
             0,
@@ -857,7 +868,7 @@ const POS: React.FC<POSProps> = ({ products, onSaleComplete, currentUser }) => {
 
     const remaining = Math.max(
       0,
-      checkoutTotal - others,
+      remainingAfterVouchers - others,
     );
 
     setMixedPayments((prev) => ({
@@ -871,11 +882,7 @@ const POS: React.FC<POSProps> = ({ products, onSaleComplete, currentUser }) => {
 
   const getPaymentsForSale =
     (): PaymentAllocation[] => {
-      if (checkoutTotal <= 0) return [];
-
-      if (voucherMode) {
-        return cashAfterVoucher > 0 ? [{ method: 'cash' as const, amount: cashAfterVoucher }] : [];
-      }
+      if (remainingAfterVouchers <= 0) return [];
       if (paymentMethod === 'mixed') {
         return parsedMixedPayments;
       }
@@ -883,7 +890,7 @@ const POS: React.FC<POSProps> = ({ products, onSaleComplete, currentUser }) => {
       return [
         {
           method: paymentMethod,
-          amount: checkoutTotal,
+          amount: remainingAfterVouchers,
           receiptNumber:
             paymentMethod === 'debit'
               ? paymentReferences.debit.trim() || undefined
@@ -900,12 +907,14 @@ const POS: React.FC<POSProps> = ({ products, onSaleComplete, currentUser }) => {
     }
 
     setCheckoutError('');
-    if (voucherCode.trim() && !voucherLookup && checkoutTotal > 0) {
+    if (voucherBusy || isProcessing) return;
+    if (voucherCode.trim() && checkoutTotal > 0) {
       setCheckoutError('Validá el vale antes de registrar la venta.');
       return;
     }
+    if (invalidVoucherAmount && checkoutTotal > 0) { setCheckoutError('Revisá los importes de los vales.'); return; }
     if (
-      !voucherMode && checkoutTotal > 0 &&
+      remainingAfterVouchers > 0 &&
       paymentMethod === 'mixed' &&
       !mixedPaymentValid
     ) {
@@ -1059,7 +1068,7 @@ const POS: React.FC<POSProps> = ({ products, onSaleComplete, currentUser }) => {
 
         paymentMethod: voucherMode ? 'mixed' : paymentMethod,
         payments: getPaymentsForSale(),
-        voucherRedemption: voucherMode ? { code: voucherLookup!.code, amount: voucherApplied } : undefined,
+        voucherRedemptions: voucherMode ? redemptions : undefined,
         issuedCreditVoucherCode: checkoutTotal < -0.009 && creditAsVoucher ? newVoucherCode('credit_note') : undefined,
         issuedCreditVoucherAmount: checkoutTotal < -0.009 && creditAsVoucher ? -checkoutTotal : undefined,
         receivable,
@@ -1099,29 +1108,26 @@ const POS: React.FC<POSProps> = ({ products, onSaleComplete, currentUser }) => {
       let showVoucherConfirmationFirst = false;
       // Consultar el saldo real DESPUÉS de confirmar la transacción, sin estimarlo desde la pantalla.
       // Una falla en esta consulta no debe hacer repetir una venta que ya quedó registrada.
-      if (sale.voucherRedemption) {
-        try {
-          const refreshed = await StorageService.getVoucher(sale.voucherRedemption.code);
-          if (refreshed) {
-            const confirmation = {
-              amount: sale.voucherRedemption.amount,
-              balance: Math.max(0, Number(refreshed.balance)),
-              code: sale.voucherRedemption.code,
-              kind: refreshed.kind,
-            };
-            setLastVoucherPayment(confirmation);
-            showVoucherConfirmationFirst = true;
-            try { sessionStorage.setItem('invictos_last_voucher_payment', JSON.stringify(confirmation)); } catch {}
-          }
-        } catch (lookupError) {
-          console.warn('Venta guardada; no fue posible consultar el saldo actualizado del vale.', lookupError);
+      if (sale.voucherRedemptions?.length) {
+        const confirmations = await Promise.all(sale.voucherRedemptions.map(async v => {
+          try {
+            const refreshed = await StorageService.getVoucher(v.code);
+            return refreshed ? {amount: v.amount, balance: Number(refreshed.balance), code: v.code, kind: refreshed.kind} : null;
+          } catch (error) { console.warn('Venta registrada; no se pudo consultar el saldo.', error); return null; }
+        }));
+        const valid = confirmations.filter((v): v is NonNullable<typeof v> => v !== null);
+        if (valid.length) {
+          setLastVoucherPayment(valid);
+          showVoucherConfirmationFirst = true;
+          try { sessionStorage.setItem('invictos_last_voucher_payment', JSON.stringify(valid)); } catch {}
         }
       }
       if (sale.issuedCreditVoucherCode) {
         const issued = await StorageService.getVoucher(sale.issuedCreditVoucherCode);
         if (issued) setReceiptVoucher(issued);
       }
-      setVoucherLookup(null);
+      setVouchers([]);
+      setVoucherLimits({});
       setVoucherCode('');
       setCreditAsVoucher(false);
 
@@ -1267,7 +1273,7 @@ const POS: React.FC<POSProps> = ({ products, onSaleComplete, currentUser }) => {
             role="dialog"
             aria-modal="true"
             aria-labelledby="voucher-payment-confirmation-title"
-            className="w-full max-w-md rounded-2xl border border-green-200 bg-white p-6 shadow-2xl"
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-green-200 bg-white p-6 shadow-2xl"
           >
             <div className="flex items-center gap-3 text-green-800">
               <CheckCircle size={28} aria-hidden="true" />
@@ -1275,22 +1281,23 @@ const POS: React.FC<POSProps> = ({ products, onSaleComplete, currentUser }) => {
                 Pago con vale registrado correctamente
               </h2>
             </div>
+            {lastVoucherPayment.map(confirmation => <div key={confirmation.code}>
             <p className="mt-4 text-sm text-slate-600">
-              {lastVoucherPayment.kind === 'credit_note' ? 'Nota de Crédito' : 'Gift Card'}
+              {confirmation.kind === 'credit_note' ? 'Nota de Crédito' : 'Gift Card'}
             </p>
             <div className="mt-3 space-y-3 rounded-xl bg-green-50 p-4">
               <div className="flex items-baseline justify-between gap-3">
                 <span className="text-slate-700">Pago realizado</span>
-                <strong className="text-lg text-slate-900">${formatMoney(lastVoucherPayment.amount)}</strong>
+                <strong className="text-lg text-slate-900">${formatMoney(confirmation.amount)}</strong>
               </div>
               <div className="flex items-baseline justify-between gap-3 border-t border-green-200 pt-3">
                 <span className="font-semibold text-green-900">Saldo disponible</span>
-                <strong className="text-2xl text-green-800">${formatMoney(lastVoucherPayment.balance)}</strong>
+                <strong className="text-2xl text-green-800">${formatMoney(confirmation.balance)}</strong>
               </div>
             </div>
             <p className="mt-4 break-all text-sm text-slate-600">
-              Código: <span className="font-semibold text-slate-800">{lastVoucherPayment.code}</span>
-            </p>
+              Código: <span className="font-semibold text-slate-800">{confirmation.code}</span>
+            </p></div>)}
             <button
               type="button"
               autoFocus
@@ -2240,7 +2247,38 @@ const POS: React.FC<POSProps> = ({ products, onSaleComplete, currentUser }) => {
             </p>
           </div>
 
-          {checkoutTotal > 0 && !voucherMode && (<>
+          {checkoutTotal > 0 && <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-3 space-y-2">
+            <strong className="text-sm">Pagar con Gift Cards / Notas de Crédito</strong>
+            <p className="text-xs">Agregá uno o varios vales. Elegí el medio de pago del saldo restante.</p>
+            <div className="flex flex-wrap gap-2">
+              <input className="border rounded px-3 py-2 flex-1" placeholder="GC-… / NC-…" value={voucherCode} onChange={e => {setVoucherCode(e.target.value); setVoucherError('');}} />
+              <button type="button" disabled={voucherBusy || !voucherCode.trim()} className="bg-indigo-700 text-white rounded px-3 py-2 disabled:opacity-50" onClick={async () => {
+                setVoucherBusy(true); setVoucherError('');
+                try {
+                  const found = await StorageService.getVoucher(voucherCode.trim());
+                  if (!found || !Number.isFinite(Number(found.balance)) || Number(found.balance) <= 0) throw new Error('Vale inexistente o sin saldo.');
+                  if (vouchers.some(v => normalizeVoucherCode(v.code) === normalizeVoucherCode(found.code))) throw new Error('Este vale ya está agregado.');
+                  setVouchers(prev => [...prev, found]); setVoucherCode('');
+                  // No presumir efectivo: exigir distribución explícita del resto.
+                  if (!vouchers.length) {
+                    setPaymentAndReset('mixed');
+                    setMixedPayments({cash:'',debit:'',card:'',transfer:'',account:''});
+                  }
+                } catch (e: any) { setVoucherError(e?.message || 'Error consultando el vale.'); }
+                finally {setVoucherBusy(false);}
+              }}>Agregar vale</button>
+            </div>
+            {vouchers.map(v => <div key={v.code} className="border rounded bg-white p-2 space-y-1">
+              <div className="flex justify-between gap-2"><strong>{v.kind === 'credit_note' ? 'Nota de Crédito' : 'Gift Card'} · {v.code}</strong><button type="button" className="text-red-700" onClick={() => {setVouchers(prev => prev.filter(x => x.code !== v.code)); setVoucherLimits(prev => {const next = {...prev}; delete next[v.code]; return next;});}}>Quitar</button></div>
+              <div className="text-xs">Disponible: ${formatMoney(v.balance)} · Se aplica: ${formatMoney(redemptions.find(r => r.code === v.code)?.amount || 0)}</div>
+              <label className="text-xs flex gap-2 items-center">Importe máximo a usar (vacío = automático)<input type="number" min="0" max={v.balance} step="0.01" className="border rounded px-2 py-1 w-28" value={voucherLimits[v.code] ?? ''} onChange={e => setVoucherLimits(prev => ({...prev, [v.code]:e.target.value}))}/></label>
+            </div>)}
+            {vouchers.length > 0 && <p className="font-semibold text-sm text-indigo-900">Vales aplicados: ${formatMoney(voucherApplied)} · Saldo a pagar: ${formatMoney(remainingAfterVouchers)}</p>}
+            {invalidVoucherAmount && <p className="text-red-700 text-sm">El importe debe estar entre cero y el saldo disponible.</p>}
+            {voucherError && <p className="text-sm text-red-700">{voucherError}</p>}
+          </div>}
+
+          {remainingAfterVouchers > 0 && (<>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
             <button
               type="button"
@@ -2342,7 +2380,7 @@ const POS: React.FC<POSProps> = ({ products, onSaleComplete, currentUser }) => {
           {paymentMethod === 'mixed' && (
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-3">
               <div className="text-sm font-semibold text-slate-700">
-                Distribuir ${formatMoney(checkoutTotal)}
+                Distribuir ${formatMoney(remainingAfterVouchers)}
               </div>
 
               {(
@@ -2671,23 +2709,6 @@ const POS: React.FC<POSProps> = ({ products, onSaleComplete, currentUser }) => {
 
           </>)}
 
-          {checkoutTotal > 0 && <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-3 space-y-2">
-            <strong className="text-sm">Pagar con Gift Card / Nota de Crédito</strong>
-            <p className="text-xs">Al portador: ingresar o pegar el código. Si no alcanza el saldo, la diferencia se cobra en efectivo.</p>
-            <div className="flex flex-wrap gap-2">
-              <input className="border rounded px-3 py-2 flex-1" placeholder="GC-XXXXXXXX / NC-XXXXXXXX o código anterior" value={voucherCode} onChange={e => {setVoucherCode(e.target.value); setVoucherLookup(null); setVoucherError('');}} />
-              <button type="button" className="bg-indigo-700 text-white rounded px-3 py-2" onClick={async () => {
-                setVoucherBusy(true); setVoucherError('');
-                try { const found = await StorageService.getVoucher(voucherCode.trim()); if (!found || found.balance <= 0) throw new Error('Vale inexistente o sin saldo.'); setVoucherLookup(found); }
-                catch (e: any) { setVoucherLookup(null); setVoucherError(e?.message || 'Error consultando el vale.'); }
-                finally {setVoucherBusy(false);}
-              }}>Validar</button>
-              {voucherMode && <button type="button" className="border rounded px-3 py-2" onClick={() => {setVoucherLookup(null); setVoucherCode('');}}>Quitar</button>}
-            </div>
-            {voucherMode && <p className="font-semibold text-sm text-indigo-900">Saldo: ${formatMoney(voucherLookup!.balance)} · Se aplican ${formatMoney(voucherApplied)} · Resta efectivo: ${formatMoney(cashAfterVoucher)}</p>}
-            {voucherError && <p className="text-sm text-red-700">{voucherError}</p>}
-          </div>}
-
           {checkoutTotal < -0.009 && (
             <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-3">
               <div className="text-sm font-bold text-amber-900">Devolver al cliente: ${formatMoney(Math.abs(checkoutTotal))}</div>
@@ -2745,8 +2766,8 @@ const POS: React.FC<POSProps> = ({ products, onSaleComplete, currentUser }) => {
             onClick={handleCheckout}
             disabled={
               (cart.length === 0 && checkoutReturns.length === 0) ||
-              isProcessing ||
-              (checkoutTotal > 0 && !voucherMode && paymentMethod === 'mixed' &&
+              isProcessing || voucherBusy || (checkoutTotal > 0 && (invalidVoucherAmount || Boolean(voucherCode.trim()))) ||
+              (remainingAfterVouchers > 0 && paymentMethod === 'mixed' &&
                 !mixedPaymentValid) ||
               (checkoutTotal > 0 && accountAmount > 0 &&
                 !accountInstallmentsValid)
@@ -2754,7 +2775,7 @@ const POS: React.FC<POSProps> = ({ products, onSaleComplete, currentUser }) => {
             className={`w-full py-4 rounded-xl font-bold text-lg shadow-md transition-all flex items-center justify-center gap-2 ${
               (cart.length > 0 || checkoutReturns.length > 0) &&
               !isProcessing &&
-              (checkoutTotal <= 0 || voucherMode || paymentMethod !== 'mixed' ||
+              (remainingAfterVouchers <= 0 || paymentMethod !== 'mixed' ||
                 mixedPaymentValid) &&
               (checkoutTotal <= 0 || accountAmount <= 0 ||
                 accountInstallmentsValid)
@@ -2769,7 +2790,7 @@ const POS: React.FC<POSProps> = ({ products, onSaleComplete, currentUser }) => {
             {isProcessing
               ? 'Procesando...'
               : checkoutTotal > 0
-                ? `Confirmar operación · Cobrar $${formatMoney(checkoutTotal)}`
+                ? voucherMode ? `Confirmar · Vales $${formatMoney(voucherApplied)} + resto $${formatMoney(remainingAfterVouchers)}` : `Confirmar operación · Cobrar $${formatMoney(checkoutTotal)}`
                 : checkoutTotal < 0
                   ? `Confirmar operación · Devolver $${formatMoney(Math.abs(checkoutTotal))}`
                   : 'Confirmar operación · Sin diferencia'}
