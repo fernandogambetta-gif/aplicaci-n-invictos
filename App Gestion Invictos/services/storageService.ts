@@ -1,3 +1,4 @@
+import { saleVouchers, validateRedemptions } from './saleVouchers';
 import { cancellationStockPlan, cancellationSignature, CancellationStockMode } from './saleCancellationPlan';
 import {
   Product,
@@ -1491,6 +1492,38 @@ export const StorageService = {
     );
   },
 
+  // Rectificar únicamente imputación histórica de efectivo a transferencia.
+  // No se toca stock, deuda, total de venta ni movimientos de vales.
+  correctLegacyVoucherTransfer: async (saleId: string, adminId: string, pin: string, amount: number, reason: string, expectedPayments: string): Promise<void> => {
+    if (!db) throw new Error('Firestore no inicializado');
+    const firestore = db;
+    const cents = Math.round(amount * 100);
+    if (!Number.isFinite(cents) || cents <= 0 || !reason.trim() || reason.length > 1000) throw new Error('Importe o motivo inválido.');
+    await runTransaction(firestore, async transaction => {
+      const adminSnap = await transaction.get(doc(firestore, COLLECTIONS.USERS, adminId));
+      const admin = adminSnap.data() as User | undefined;
+      if (!admin || admin.role !== 'admin' || admin.security?.isPermanentlyBlocked || Number(admin.security?.lockoutUntil || 0) > Date.now() || !pin.trim() || pin.trim() !== String(admin.pin || '').trim()) throw new Error('Administrador o PIN inválido.');
+      const ref = doc(firestore, COLLECTIONS.SALES, saleId);
+      const snap = await transaction.get(ref);
+      if (!snap.exists()) throw new Error('Venta inexistente.');
+      const sale = snap.data() as Sale;
+      if (sale.cancellation || !sale.voucherRedemption || sale.voucherRedemptions?.length || !Array.isArray(sale.payments)) throw new Error('Solo se pueden rectificar ventas históricas con vale y detalle de efectivo.');
+      const before = sale.payments;
+      if (JSON.stringify(before) !== expectedPayments) throw new Error('La venta cambió. Actualizá el historial antes de rectificar.');
+      const cash = before.filter(p => p.method === 'cash').reduce((sum, p) => sum + Math.round(Number(p.amount) * 100), 0);
+      if (!Number.isFinite(cash) || cents > cash) throw new Error('El importe supera el efectivo registrado.');
+      let left = cents;
+      const after = before.flatMap(p => {
+        if (p.method !== 'cash' || left <= 0) return [p];
+        const original = Math.round(p.amount * 100);
+        const used = Math.min(left, original); left -= used;
+        return original > used ? [{...p, amount: (original-used)/100}] : [];
+      });
+      after.push({method:'transfer', amount: cents/100});
+      transaction.update(ref, cleanData({payments: after, paymentMethod: 'mixed', paymentCorrections: [...(sale.paymentCorrections || []), {timestamp: Date.now(), userId: adminId, userName: admin.name, reason: reason.trim(), before, after}]}));
+    });
+  },
+
   getCancelledSales: async (adminId: string): Promise<Sale[]> => {
     if (!db) throw new Error('Firestore no inicializado');
     await assertAdminUser(adminId);
@@ -1564,23 +1597,18 @@ export const StorageService = {
         if (!linkedSnap.exists()) throw new Error('Una devolución vinculada ya no existe. Actualizá el historial.');
         const linked = { ...linkedSnap.data(), id: reviewed.id } as Sale;
         if (!sameCancellationSignature(reviewed.signature, cancellationSignature(linked))) throw new Error('Una devolución cambió desde la revisión. Actualizá antes de anular.');
-        if (linked.voucherRedemption || linked.issuedCreditVoucherCode) {
+        if (saleVouchers(linked).length || linked.issuedCreditVoucherCode) {
           throw new Error('Hay una devolución vinculada con vales. No se anula automáticamente para evitar saldos incorrectos.');
         }
         linkedSales.push(linked);
       }
       // Leer el vale dentro de la misma transacción de anulación.
       // Las lecturas se realizan antes de modificar stock o ventas.
-      const redemption = sale.voucherRedemption;
-      const refundAmount = redemption ? Math.round(Number(redemption.amount) * 100) / 100 : 0;
-      const voucherId = redemption ? voucherDocumentId(redemption.code) : null;
-      if (redemption && (!voucherId || !Number.isFinite(refundAmount) || refundAmount <= 0)) {
-        throw new Error('El vale utilizado no tiene datos válidos; no se anuló la venta.');
-      }
-      const voucherRef = voucherId ? doc(firestore, COLLECTIONS.VOUCHERS, voucherId) : null;
-      const voucherSnap = voucherRef ? await transaction.get(voucherRef) : null;
-      let voucherRefund: { balance: number; movements: StoreVoucher['movements'] } | null = null;
-      if (redemption) {
+      const voucherRefunds = [];
+      for (const redemption of validateRedemptions(sale)) {
+        const refundAmount = redemption.amount;
+        const voucherRef = doc(firestore, COLLECTIONS.VOUCHERS, voucherDocumentId(redemption.code)!);
+        const voucherSnap = await transaction.get(voucherRef);
         if (!voucherSnap?.exists()) throw new Error('No se encontró el vale original. No se anuló la venta.');
         const voucher = voucherSnap.data() as StoreVoucher;
         if (normalizeVoucherCode(voucher.code) !== normalizeVoucherCode(redemption.code)) {
@@ -1597,10 +1625,7 @@ export const StorageService = {
         if (!Number.isFinite(newBalance) || newBalance > Number(voucher.initialAmount) + 0.01) {
           throw new Error('La restitución superaría el importe original del vale. No se anuló la venta.');
         }
-        voucherRefund = {
-          balance: newBalance,
-          movements: [...movements, { saleId, amount: refundAmount, timestamp: Date.now() }],
-        };
+        voucherRefunds.push({ref: voucherRef, balance: newBalance, movements: [...movements, {saleId, amount: refundAmount, timestamp: Date.now()}]});
       }
       const plan = cancellationStockPlan(sale, linkedSales);
       const quantities = new Map<string, number>(stockMode === 'automatic'
@@ -1617,11 +1642,8 @@ export const StorageService = {
       const now = Date.now();
       // Restitución atómica: si falla cualquiera de las escrituras,
       // Firestore tampoco anula la venta ni mueve el inventario.
-      if (voucherRef && voucherRefund) {
-        transaction.update(voucherRef, {
-          balance: voucherRefund.balance,
-          movements: voucherRefund.movements.map(m => ({ ...m, timestamp: m.timestamp || now })),
-        });
+      for (const voucherRefund of voucherRefunds) {
+        transaction.update(voucherRefund.ref, {balance: voucherRefund.balance, movements: voucherRefund.movements.map(m => ({...m, timestamp: m.timestamp || now}))});
       }
       for (const { id, product, quantity } of products) {
         const previousStock = Number(product.stock);
@@ -1717,12 +1739,14 @@ export const StorageService = {
   getVoucher: async (code: string): Promise<StoreVoucher | null> => {
     if (!db) throw new Error('Firestore no inicializado');
     const normalized = normalizeVoucherCode(code);
-    const id = voucherDocumentId(normalized);
-    if (!id) return null;
-    const snap = await getDoc(doc(db, COLLECTIONS.VOUCHERS, id));
-    if (!snap.exists()) return null;
-    const voucher = snap.data() as StoreVoucher;
-    return normalizeVoucherCode(voucher.code) === normalized ? voucher : null;
+    const ids = [...new Set([voucherDocumentId(code), voucherDocumentId(normalized)])].filter((id): id is string => Boolean(id));
+    for (const id of ids) {
+      const snap = await getDoc(doc(db, COLLECTIONS.VOUCHERS, id));
+      if (!snap.exists()) continue;
+      const voucher = snap.data() as StoreVoucher;
+      if (normalizeVoucherCode(voucher.code) === normalized) return voucher;
+    }
+    return null;
   },
 
   addSale: async (sale: Sale): Promise<void> => {
@@ -1816,10 +1840,14 @@ export const StorageService = {
         originalSaleSnapshots.set(saleId, snap);
       }
 
-      const redemption = sale.voucherRedemption;
-      const redeemId = redemption?.code ? voucherDocumentId(redemption.code) : null;
-      const redeemRef = redeemId ? doc(db!, COLLECTIONS.VOUCHERS, redeemId) : null;
-      const redeemSnap = redeemRef ? await transaction.get(redeemRef) : null;
+      const redemptions = validateRedemptions(sale);
+      const redeemEntries = [];
+      for (const redemption of redemptions) {
+        const ref = doc(db!, COLLECTIONS.VOUCHERS, voucherDocumentId(redemption.code)!);
+        const snap = await transaction.get(ref);
+        if (!snap.exists()) throw new Error('Vale inexistente: ' + redemption.code);
+        redeemEntries.push({redemption, ref, voucher: snap.data() as StoreVoucher});
+      }
       const creditVoucherRef = sale.issuedCreditVoucherCode
         ? doc(db!, COLLECTIONS.VOUCHERS, voucherDocumentId(sale.issuedCreditVoucherCode) || '__invalid__')
         : null;
@@ -2278,17 +2306,12 @@ export const StorageService = {
       );
       const settlementTotal = positiveTotal - returnCreditTotal;
 
-      const redeemAmount = Math.round(Number(redemption?.amount || 0) * 100) / 100;
-      if (redemption) {
-        if (!redeemRef || !redeemSnap?.exists()) throw new Error('Vale inexistente.');
-        const voucher = redeemSnap.data() as StoreVoucher;
+      const redeemAmount = Math.round(redemptions.reduce((sum, v) => sum + v.amount, 0) * 100) / 100;
+      for (const {redemption, voucher} of redeemEntries) {
         if (normalizeVoucherCode(voucher.code) !== normalizeVoucherCode(redemption.code)) throw new Error('Código de vale incorrecto.');
-        if (!Number.isFinite(redeemAmount) || redeemAmount <= 0 ||
-            redeemAmount > Number(voucher.balance || 0) + 0.001 ||
-            redeemAmount > settlementTotal + 0.001) {
-          throw new Error('El saldo del vale no alcanza para este pago.');
-        }
+        if (!Number.isFinite(Number(voucher.balance)) || redemption.amount > Number(voucher.balance) + 0.001) throw new Error('El saldo del vale no alcanza: ' + redemption.code);
       }
+      if (redeemAmount > 0 && redeemAmount > settlementTotal + 0.001) throw new Error('Los vales superan el total a pagar.');
       const creditAmount = Math.round(Number(sale.issuedCreditVoucherAmount || 0) * 100) / 100;
       if (creditVoucherRef) {
         if (creditExistingSnap?.exists()) throw new Error('La nota de crédito ya fue emitida.');
@@ -2301,12 +2324,15 @@ export const StorageService = {
         throw new Error('Falta el código de nota de crédito.');
       }
 
+      if ((sale.payments || []).some(p => !['cash','debit','card','transfer','account'].includes(p.method) || !Number.isFinite(Number(p.amount)) || Number(p.amount) <= 0)) throw new Error('Medio de pago o importe inválido.');
       const paymentTotal = (sale.payments || []).reduce(
         (sum, payment) => sum + Math.max(0, Number(payment.amount || 0)),
         0,
       );
 
-      if (settlementTotal > 0.009 && Math.abs(paymentTotal + redeemAmount - settlementTotal) > 0.02) {
+      const financed = (sale.payments || []).filter(p => p.method === 'account').reduce((sum, p) => sum + Number(p.amount), 0);
+      if (Math.abs(financed - Number(sale.receivable?.financedAmount || 0)) >= 0.01) throw new Error('La cuenta corriente no coincide con el importe financiado.');
+      if (settlementTotal > 0.009 && Math.abs(paymentTotal + redeemAmount - settlementTotal) > 0.011) {
         throw new Error(
           `Las formas de pago deben sumar $${settlementTotal.toLocaleString('es-AR')}.`,
         );
@@ -2333,6 +2359,8 @@ export const StorageService = {
               ? 'charge'
               : 'refund',
         payments: settlementTotal > 0 ? sale.payments || [] : [],
+        voucherRedemptions: redeemEntries.length ? redeemEntries.map(({redemption, voucher}) => ({...redemption, kind: voucher.kind})) : undefined,
+        voucherRedemption: undefined,
       };
 
       // Aplicar stocks de productos ya existentes.
@@ -2443,13 +2471,10 @@ export const StorageService = {
         );
       });
 
-      if (redeemRef && redeemSnap && redemption) {
-        const current = redeemSnap.data() as StoreVoucher;
-        transaction.update(redeemRef, {
-          balance: Math.round((current.balance - redeemAmount) * 100) / 100,
-          movements: [...(current.movements || []), {
-            saleId: sale.id, amount: -redeemAmount, timestamp: Date.now(),
-          }],
+      for (const {redemption, ref, voucher} of redeemEntries) {
+        transaction.update(ref, {
+          balance: Math.round((Number(voucher.balance) - redemption.amount) * 100) / 100,
+          movements: [...(voucher.movements || []), {saleId: sale.id, amount: -redemption.amount, timestamp: Date.now()}],
         });
       }
       if (creditVoucherRef) {
