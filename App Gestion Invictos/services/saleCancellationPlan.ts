@@ -1,3 +1,4 @@
+import { saleVouchers } from './saleVouchers';
 import { Sale } from '../types';
 
 export type CancellationStockMode = 'automatic' | 'already_correct';
@@ -43,7 +44,7 @@ export const cancellationSignature = (sale: Sale): string => JSON.stringify([
   sale.items, sale.adjustments || [], sale.checkoutReturns || [],
   !!sale.commissionPaid, sale.commissionPaidDate || null,
   sale.receivable || null, sale.operationType || null,
-  sale.total, sale.settlementTotal, sale.settlementDirection, sale.payments, sale.refundMethod, sale.refundReceiptNumber, sale.cancellation || null,
+  sale.total, sale.settlementTotal, sale.settlementDirection, sale.payments, saleVouchers(sale), sale.issuedCreditVoucherCode, sale.refundMethod, sale.refundReceiptNumber, sale.cancellation || null,
 ]);
 
 export const cancellationStockPlan = (sale: Sale, linkedSales: Sale[] = []): Array<{ productId: string; productName: string; quantity: number }> => {
