@@ -417,6 +417,12 @@ export type ExpenseCategory =
   | 'inventory_purchase'
   | 'other';
 
+// Medios admitidos para gastos e inversiones (independientes de las ventas).
+export type ExpensePaymentMethod = 'cash' | 'transfer' | 'card';
+
+export const isExpensePaymentMethod = (value: unknown): value is ExpensePaymentMethod =>
+  value === 'cash' || value === 'transfer' || value === 'card';
+
 export interface Expense {
   id: string;
 
@@ -426,6 +432,9 @@ export interface Expense {
 
   // Fecha real de pago, solo informativa. Puede quedar vacía.
   paymentDate?: number;
+
+  // Opcional para conservar los gastos históricos sin medio de pago registrado.
+  paymentMethod?: ExpensePaymentMethod;
 
   category: ExpenseCategory;
   description: string;
