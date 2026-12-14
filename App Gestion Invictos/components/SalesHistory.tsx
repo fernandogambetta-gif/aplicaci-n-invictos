@@ -10,6 +10,8 @@ import {
   Product,
   Expense,
   ExpenseCategory,
+  ExpensePaymentMethod,
+  isExpensePaymentMethod,
   SalePaymentMethod,
   StoreVoucher,
 } from '../types';
@@ -84,6 +86,15 @@ const EXPENSE_LABELS: Record<ExpenseCategory, string> = {
   inventory_purchase: 'Compra de mercadería / stock (inversión)',
   other: 'Otros',
 };
+
+const EXPENSE_PAYMENT_LABELS: Record<ExpensePaymentMethod, string> = {
+  cash: 'Efectivo',
+  transfer: 'Transferencia',
+  card: 'Tarjeta',
+};
+
+const expensePaymentLabel = (method: unknown): string =>
+  isExpensePaymentMethod(method) ? EXPENSE_PAYMENT_LABELS[method] : 'Sin especificar';
 
 const isOperatingExpense = (expense: Expense): boolean =>
   expense.category !== 'inventory_purchase';
@@ -252,6 +263,7 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
 
   const [expenseCategoryFilter, setExpenseCategoryFilter] =
     useState('ALL');
+  const [expensePaymentFilter, setExpensePaymentFilter] = useState('ALL');
 
   const [isExpenseModalOpen, setIsExpenseModalOpen] =
     useState(false);
@@ -264,6 +276,8 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
 
   const [expensePaymentDate, setExpensePaymentDate] =
     useState('');
+  const [expensePaymentMethod, setExpensePaymentMethod] =
+    useState<ExpensePaymentMethod | ''>('');
 
   const [expenseCategory, setExpenseCategory] =
     useState<ExpenseCategory>('rent');
@@ -725,10 +739,14 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
     () =>
       periodExpenses.filter(
         (expense) =>
-          expenseCategoryFilter === 'ALL' ||
-          expense.category === expenseCategoryFilter,
+          (expenseCategoryFilter === 'ALL' ||
+            expense.category === expenseCategoryFilter) &&
+          (expensePaymentFilter === 'ALL' ||
+            (expensePaymentFilter === 'UNSPECIFIED'
+              ? !isExpensePaymentMethod(expense.paymentMethod)
+              : expense.paymentMethod === expensePaymentFilter)),
       ),
-    [periodExpenses, expenseCategoryFilter],
+    [periodExpenses, expenseCategoryFilter, expensePaymentFilter],
   );
 
   const saleAdjustments = (sale: Sale) =>
@@ -986,6 +1004,7 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
     setEditingExpense(null);
     setExpensePeriodMonth(toMonthInput(new Date()));
     setExpensePaymentDate('');
+    setExpensePaymentMethod('');
     setExpenseCategory('rent');
     setExpenseDescription('');
     setExpenseAmount('');
@@ -1005,6 +1024,9 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
       expense.paymentDate
         ? toDateInput(new Date(expense.paymentDate))
         : '',
+    );
+    setExpensePaymentMethod(
+      isExpensePaymentMethod(expense.paymentMethod) ? expense.paymentMethod : '',
     );
     setExpenseCategory(expense.category);
     setExpenseDescription(
@@ -1052,6 +1074,14 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
       return;
     }
 
+    // Los nuevos gastos deben indicar el medio de pago. Un registro anterior
+    // sin ese dato puede conservarse así hasta que se conozca el medio real.
+    if (!isExpensePaymentMethod(expensePaymentMethod) &&
+        (!editingExpense || isExpensePaymentMethod(editingExpense.paymentMethod))) {
+      setExpenseError('Seleccioná cómo se abonó el gasto.');
+      return;
+    }
+
     setIsSavingExpense(true);
     setExpenseError('');
 
@@ -1072,6 +1102,9 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
         periodMonth: expensePeriodMonth,
         paymentDate: paymentDate
           ? paymentDate.getTime()
+          : undefined,
+        paymentMethod: isExpensePaymentMethod(expensePaymentMethod)
+          ? expensePaymentMethod
           : undefined,
         category: expenseCategory,
         description:
@@ -1244,7 +1277,7 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
     if (!visibleExpenses.length) return;
 
     const rows = [
-      'Periodo,Fecha pago,Fecha carga,Categoria,Descripcion,Importe,Notas,Cargado por',
+      'Periodo,Fecha pago,Medio de pago,Fecha carga,Categoria,Descripcion,Importe,Notas,Cargado por',
       ...visibleExpenses.map(
         (expense) =>
           [
@@ -1254,6 +1287,7 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
                 ? formatDate(expense.paymentDate)
                 : '',
             ),
+            csvEscape(expensePaymentLabel(expense.paymentMethod)),
             csvEscape(
               expense.createdAt
                 ? formatDateTime(expense.createdAt)
@@ -2487,6 +2521,19 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
                   )}
                 </select>
 
+                <select
+                  aria-label="Filtrar por medio de pago del gasto"
+                  value={expensePaymentFilter}
+                  onChange={(e) => setExpensePaymentFilter(e.target.value)}
+                  className="border border-slate-300 rounded-xl px-3 py-2.5 bg-white"
+                >
+                  <option value="ALL">Todos los medios de pago</option>
+                  {Object.entries(EXPENSE_PAYMENT_LABELS).map(([value, label]) => (
+                    <option key={value} value={value}>{label}</option>
+                  ))}
+                  <option value="UNSPECIFIED">Sin especificar</option>
+                </select>
+
                 <button
                   type="button"
                   onClick={
@@ -2570,11 +2617,12 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
               </div>
 
               <div className="overflow-x-auto">
-                <table className="w-full text-left min-w-[850px]">
+                <table className="w-full text-left min-w-[980px]">
                   <thead className="bg-slate-50 border-b border-slate-200">
                     <tr>
                       <Th>Período</Th>
                       <Th>Fecha pago</Th>
+                      <Th>Medio de pago</Th>
                       <Th>Categoría</Th>
                       <Th>Descripción</Th>
                       <Th>Notas</Th>
@@ -2612,6 +2660,17 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
                             {expense.paymentDate
                               ? formatDate(expense.paymentDate)
                               : '—'}
+                          </Td>
+
+                          <Td>
+                            <span className={`inline-flex whitespace-nowrap px-2.5 py-1 rounded-full text-xs font-semibold ${
+                              expense.paymentMethod === 'cash' ? 'bg-emerald-50 text-emerald-800' :
+                              expense.paymentMethod === 'transfer' ? 'bg-blue-50 text-blue-800' :
+                              expense.paymentMethod === 'card' ? 'bg-indigo-50 text-indigo-800' :
+                              'bg-slate-100 text-slate-500'
+                            }`}>
+                              {expensePaymentLabel(expense.paymentMethod)}
+                            </span>
                           </Td>
 
                           <Td>
@@ -2700,7 +2759,7 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
                     {!visibleExpenses.length && (
                       <tr>
                         <td
-                          colSpan={7}
+                          colSpan={8}
                           className="p-10 text-center text-slate-400"
                         >
                           No hay gastos
@@ -2842,6 +2901,31 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
                   <p className="text-[11px] text-slate-400 mt-1">
                     Solo sirve como referencia; no cambia el mes al que se imputa.
                   </p>
+                </div>
+
+                <div>
+                  <label htmlFor="expense-payment-method" className="block text-sm font-semibold text-slate-700 mb-1">
+                    Medio de pago
+                  </label>
+                  <select
+                    id="expense-payment-method"
+                    value={expensePaymentMethod}
+                    onChange={(e) => {
+                      const method = e.target.value;
+                      setExpensePaymentMethod(isExpensePaymentMethod(method) ? method : '');
+                    }}
+                    required={!editingExpense || isExpensePaymentMethod(editingExpense.paymentMethod)}
+                    className="w-full border border-slate-300 rounded-xl px-3 py-2.5 bg-white"
+                  >
+                    <option value="" disabled={!editingExpense || isExpensePaymentMethod(editingExpense.paymentMethod)}>
+                      {editingExpense && !isExpensePaymentMethod(editingExpense.paymentMethod)
+                        ? 'Sin especificar (registro anterior)'
+                        : 'Seleccioná cómo se abonó'}
+                    </option>
+                    {Object.entries(EXPENSE_PAYMENT_LABELS).map(([value, label]) => (
+                      <option key={value} value={value}>{label}</option>
+                    ))}
+                  </select>
                 </div>
 
                 <div>
