@@ -9,6 +9,7 @@ import {
   ProviderItem,
   UserSecurity,
   Expense,
+  isExpensePaymentMethod,
   PaymentMethod,
   ReceivablePayment,
   SaleAdjustment,
@@ -923,6 +924,10 @@ export const StorageService = {
 
     if (!/^\d{4}-\d{2}$/.test(expense.periodMonth || '')) {
       throw new Error('Seleccioná el mes al que corresponde el gasto.');
+    }
+
+    if (expense.paymentMethod !== undefined && !isExpensePaymentMethod(expense.paymentMethod)) {
+      throw new Error('Seleccioná un medio de pago válido para el gasto.');
     }
 
     const now = Date.now();
