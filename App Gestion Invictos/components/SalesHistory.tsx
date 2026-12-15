@@ -2586,6 +2586,15 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
               </div>
             </div>
 
+            <div data-version="gastos-v4" className="bg-indigo-50 border-2 border-indigo-300 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3" role="status" aria-live="polite" aria-atomic="true">
+              <div>
+                <div className="text-sm uppercase font-bold text-indigo-900">{visibleExpenseTotalLabel}</div>
+                <div className="text-xs text-indigo-800 mt-1">{visibleExpenses.length} registros visibles · Suma de todos los importes de la tabla</div>
+                <div className="text-[11px] text-indigo-700 mt-1">Gastos V4 · Total según filtros</div>
+              </div>
+              <div className="text-3xl font-black text-indigo-900 whitespace-nowrap" data-testid="expense-filtered-total">${money(visibleExpenseTotals.total)}</div>
+            </div>
+
             <div className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
               <div className="p-4 border-b border-slate-200" aria-live="polite">
                 <div className="text-sm text-slate-600 mb-4">
@@ -2596,7 +2605,7 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
                       : expensePaymentLabel(expensePaymentFilter)}
                   </span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div>
                     <div className="text-xs uppercase font-bold text-slate-400">
                       Gastos operativos filtrados
@@ -2608,25 +2617,13 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
 
                   <div>
                     <div className="text-xs uppercase font-bold text-slate-400">
-                      Compras de stock · inversión
+                      Compras de stock filtradas
                     </div>
                     <div className="text-2xl font-black text-slate-900 mt-1">
                       ${money(visibleExpenseTotals.investment)}
                     </div>
                     <div className="text-[11px] text-slate-500 mt-1">
                       No se descuenta del resultado operativo.
-                    </div>
-                  </div>
-
-                  <div>
-                    <div className="text-xs uppercase font-bold text-indigo-600">
-                      {visibleExpenseTotalLabel}
-                    </div>
-                    <div className="text-2xl font-black text-indigo-700 mt-1">
-                      ${money(visibleExpenseTotals.total)}
-                    </div>
-                    <div className="text-[11px] text-slate-500 mt-1">
-                      Suma de los importes de todos los registros visibles.
                     </div>
                   </div>
 
