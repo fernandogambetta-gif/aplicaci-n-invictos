@@ -752,14 +752,25 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
   // Los importes de esta pestaña deben coincidir con los registros visibles.
   // El resumen general de rentabilidad conserva todos los gastos del período.
   const visibleExpenseTotals = useMemo(() => {
-    const operating = visibleExpenses
-      .filter(isOperatingExpense)
-      .reduce((sum, expense) => sum + Number(expense.amount || 0), 0);
-    const investment = visibleExpenses
-      .filter((expense) => expense.category === 'inventory_purchase')
-      .reduce((sum, expense) => sum + Number(expense.amount || 0), 0);
-    return { operating, investment, total: operating + investment };
+    return visibleExpenses.reduce(
+      (totals, expense) => {
+        const amount = Number(expense.amount || 0);
+        totals.total += amount;
+        if (isOperatingExpense(expense)) totals.operating += amount;
+        else totals.investment += amount;
+        return totals;
+      },
+      { operating: 0, investment: 0, total: 0 },
+    );
   }, [visibleExpenses]);
+
+  const visibleExpenseTotalLabel = expensePaymentFilter === 'ALL'
+    ? 'Total de todos los medios de pago'
+    : expensePaymentFilter === 'UNSPECIFIED'
+      ? 'Total sin medio de pago especificado'
+      : expensePaymentFilter === 'cash'
+        ? 'Total pagado en efectivo'
+        : `Total pagado por ${expensePaymentLabel(expensePaymentFilter).toLowerCase()}`;
 
   const saleAdjustments = (sale: Sale) =>
     Array.isArray(sale.adjustments) ? sale.adjustments : [];
@@ -2609,10 +2620,13 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
 
                   <div>
                     <div className="text-xs uppercase font-bold text-indigo-600">
-                      Total de gastos e inversiones filtrados
+                      {visibleExpenseTotalLabel}
                     </div>
                     <div className="text-2xl font-black text-indigo-700 mt-1">
                       ${money(visibleExpenseTotals.total)}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-1">
+                      Suma de los importes de todos los registros visibles.
                     </div>
                   </div>
 
@@ -2778,6 +2792,17 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
                       </tr>
                     )}
                   </tbody>
+                  <tfoot className="bg-slate-50 border-t-2 border-slate-300">
+                    <tr>
+                      <td colSpan={6} className="px-4 py-4 font-bold text-slate-800 text-right">
+                        {visibleExpenseTotalLabel} ({visibleExpenses.length} registros)
+                      </td>
+                      <td className="px-4 py-4 text-right font-black text-indigo-700 whitespace-nowrap" aria-live="polite">
+                        ${money(visibleExpenseTotals.total)}
+                      </td>
+                      <td />
+                    </tr>
+                  </tfoot>
                 </table>
               </div>
             </div>
