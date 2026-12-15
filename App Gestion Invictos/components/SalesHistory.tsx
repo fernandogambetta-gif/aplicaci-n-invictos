@@ -749,6 +749,18 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
     [periodExpenses, expenseCategoryFilter, expensePaymentFilter],
   );
 
+  // Los importes de esta pestaña deben coincidir con los registros visibles.
+  // El resumen general de rentabilidad conserva todos los gastos del período.
+  const visibleExpenseTotals = useMemo(() => {
+    const operating = visibleExpenses
+      .filter(isOperatingExpense)
+      .reduce((sum, expense) => sum + Number(expense.amount || 0), 0);
+    const investment = visibleExpenses
+      .filter((expense) => expense.category === 'inventory_purchase')
+      .reduce((sum, expense) => sum + Number(expense.amount || 0), 0);
+    return { operating, investment, total: operating + investment };
+  }, [visibleExpenses]);
+
   const saleAdjustments = (sale: Sale) =>
     Array.isArray(sale.adjustments) ? sale.adjustments : [];
 
@@ -2564,54 +2576,53 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
             </div>
 
             <div className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
-              <div className="p-4 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
-                  <div className="text-xs uppercase font-bold text-slate-400">
-                    Gastos operativos del período
-                  </div>
-
-                  <div className="text-2xl font-black text-slate-900 mt-1">
-                    $
-                    {money(
-                      periodExpenses
-                        .filter(isOperatingExpense)
-                        .reduce(
-                          (acc, e) => acc + Number(e.amount || 0),
-                          0,
-                        ),
-                    )}
-                  </div>
+              <div className="p-4 border-b border-slate-200" aria-live="polite">
+                <div className="text-sm text-slate-600 mb-4">
+                  Totales según los filtros aplicados ·{' '}
+                  <span className="font-semibold">
+                    {expensePaymentFilter === 'ALL'
+                      ? 'Todos los medios de pago'
+                      : expensePaymentLabel(expensePaymentFilter)}
+                  </span>
                 </div>
-
-                <div>
-                  <div className="text-xs uppercase font-bold text-slate-400">
-                    Compras de stock · inversión
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                  <div>
+                    <div className="text-xs uppercase font-bold text-slate-400">
+                      Gastos operativos filtrados
+                    </div>
+                    <div className="text-2xl font-black text-slate-900 mt-1">
+                      ${money(visibleExpenseTotals.operating)}
+                    </div>
                   </div>
 
-                  <div className="text-2xl font-black text-slate-900 mt-1">
-                    $
-                    {money(
-                      periodExpenses
-                        .filter((e) => e.category === 'inventory_purchase')
-                        .reduce(
-                          (acc, e) => acc + Number(e.amount || 0),
-                          0,
-                        ),
-                    )}
+                  <div>
+                    <div className="text-xs uppercase font-bold text-slate-400">
+                      Compras de stock · inversión
+                    </div>
+                    <div className="text-2xl font-black text-slate-900 mt-1">
+                      ${money(visibleExpenseTotals.investment)}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-1">
+                      No se descuenta del resultado operativo.
+                    </div>
                   </div>
 
-                  <div className="text-[11px] text-slate-500 mt-1">
-                    No se descuenta del resultado operativo.
+                  <div>
+                    <div className="text-xs uppercase font-bold text-indigo-600">
+                      Total de gastos e inversiones filtrados
+                    </div>
+                    <div className="text-2xl font-black text-indigo-700 mt-1">
+                      ${money(visibleExpenseTotals.total)}
+                    </div>
                   </div>
-                </div>
 
-                <div className="sm:text-right">
-                  <div className="text-xs uppercase font-bold text-slate-400">
-                    Registros visibles
-                  </div>
-
-                  <div className="text-2xl font-black text-slate-900 mt-1">
-                    {visibleExpenses.length}
+                  <div className="xl:text-right">
+                    <div className="text-xs uppercase font-bold text-slate-400">
+                      Registros visibles
+                    </div>
+                    <div className="text-2xl font-black text-slate-900 mt-1">
+                      {visibleExpenses.length}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -2762,9 +2773,7 @@ const SalesHistory: React.FC<SalesHistoryProps> = ({
                           colSpan={8}
                           className="p-10 text-center text-slate-400"
                         >
-                          No hay gastos
-                          cargados para este
-                          período.
+                          No hay gastos que coincidan con el período y los filtros seleccionados.
                         </td>
                       </tr>
                     )}
